@@ -233,3 +233,15 @@ describe('Java pattern detection', () => {
     expect(issue).toMatchObject({ cwe: 79, owasp: 'A03', severity: 'CRITICAL' });
   });
 });
+
+// ── Live benchmark scoring ────────────────────────────────────────────────────
+import { emptyCounts, scoreCounts } from '../src/utils/liveBenchmark.js';
+describe('live benchmark scoring', () => {
+  test('scores each category as TPR - FPR and averages', () => {
+    const counts = emptyCounts();
+    Object.assign(counts.sqli, { tp: 3, fn: 1, fp: 1, tn: 3 });
+    const r = scoreCounts(counts);
+    expect(r.categories.find(c => c.key === 'sqli').score).toBeCloseTo(0.5);
+    expect(r.score).toBeCloseTo(0.5 / Object.keys(counts).length);
+  });
+});
