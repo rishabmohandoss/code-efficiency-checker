@@ -47,6 +47,8 @@ export const RULE_CLASSIFICATION = {
   'command-injection':          { cwe: 78,   owasp: 'A03' },
   'xss-vulnerability':          { cwe: 79,   owasp: 'A03' },
   'missing-input-validation':   { cwe: 20,   owasp: 'A03' },
+  'ldap-injection':             { cwe: 90,   owasp: 'A03' },
+  'xpath-injection':            { cwe: 643,  owasp: 'A03' },
 
   // ── Access control ────────────────────────────────────────────────────────
   'path-traversal':             { cwe: 22,   owasp: 'A01' },
@@ -62,15 +64,20 @@ export const RULE_CLASSIFICATION = {
   'weak-hashing':               { cwe: 328,  owasp: 'A02' },
   'missing-https':              { cwe: 319,  owasp: 'A02' },
   'unencrypted-cloud-storage':  { cwe: 311,  owasp: 'A02' },
+  'weak-hash-algorithm':        { cwe: 328,  owasp: 'A02' },
+  'weak-cipher':                { cwe: 327,  owasp: 'A02' },
+  'weak-random':                { cwe: 330,  owasp: 'A02' },
 
   // ── Insecure design ───────────────────────────────────────────────────────
   'insecure-token-storage':     { cwe: 922,  owasp: 'A04' },
   'insecure-file-upload':       { cwe: 434,  owasp: 'A04' },
   'redos-vulnerability':        { cwe: 1333, owasp: 'A04' },
   'secrets-in-command-args':    { cwe: 214,  owasp: 'A04' },
+  'trust-boundary-violation':   { cwe: 501,  owasp: 'A04' },
 
   // ── Misconfiguration ─────────────────────────────────────────────────────
   'insecure-cookie-settings':   { cwe: 614,  owasp: 'A05' },
+  'insecure-cookie-flag':       { cwe: 614,  owasp: 'A05' },
   'cors-misconfiguration':      { cwe: 942,  owasp: 'A05' },
   'insecure-cors':              { cwe: 942,  owasp: 'A05' },
   'debug-mode-production':      { cwe: 489,  owasp: 'A05' },

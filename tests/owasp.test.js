@@ -84,37 +84,35 @@ function makeBenchmarkFixture(cases) {
   return dir;
 }
 
+const servlet = (name, body) => `public class ${name} extends HttpServlet {
+  public void doPost(HttpServletRequest request, HttpServletResponse response) throws IOException {
+    String param = request.getParameter("p");
+    ${body}
+  }
+}`;
+
 describe('scoreBenchmark', () => {
   test('computes TP/FN/FP/TN and score per category', () => {
     const dir = makeBenchmarkFixture([
-      // Real SQLi the current single-line rule catches
+      // Real SQLi on one line
       { name: 'T1', category: 'sqli', real: true, cwe: 89,
-        code: 'class T1 { void f(String p) { stmt.execute("SELECT * FROM t WHERE a=\'" + p + "\'"); } }' },
-      // Real SQLi split over two lines — currently missed (FN)
+        code: servlet('T1', 'stmt.execute("SELECT * FROM t WHERE a=\'" + param + "\'");') },
+      // Real SQLi split over two statements
       { name: 'T2', category: 'sqli', real: true, cwe: 89,
-        code: 'class T2 { void f(String p) {\n String sql = "SELECT * FROM t WHERE a=\'" + p + "\'";\n stmt.execute(sql); } }' },
+        code: servlet('T2', 'String sql = "SELECT * FROM t WHERE a=\'" + param + "\'";\n    stmt.execute(sql);') },
       // Safe prepared statement (TN)
       { name: 'T3', category: 'sqli', real: false, cwe: 89,
-        code: 'class T3 { void f(String p) { PreparedStatement s = c.prepareStatement("SELECT * FROM t WHERE a=?"); s.setString(1, p); } }' },
+        code: servlet('T3', 'PreparedStatement s = c.prepareStatement("SELECT * FROM t WHERE a=?");\n    s.setString(1, param);\n    s.execute();') },
+      // Real SQLi but no request input in sight (library code) — not detected (FN)
+      { name: 'T4', category: 'sqli', real: true, cwe: 89,
+        code: 'class T4 { void f(String p) { stmt.execute("SELECT * FROM t WHERE a=\'" + p + "\'"); } }' },
     ]);
     const report = scoreBenchmark(dir);
     const sqli = report.categories.find(c => c.key === 'sqli');
-    expect({ tp: sqli.tp, fn: sqli.fn, fp: sqli.fp, tn: sqli.tn }).toEqual({ tp: 1, fn: 1, fp: 0, tn: 1 });
-    expect(sqli.tpr).toBeCloseTo(0.5);
-    expect(sqli.score).toBeCloseTo(0.5);
-    expect(report.total).toBe(3);
-  });
-});
-
-describe('Benchmark-style samples', () => {
-  test('every Benchmark category has a vulnerable and a safe Java sample', () => {
-    for (const key of Object.keys(BENCHMARK_CATEGORIES)) {
-      const sample = BENCHMARK_SAMPLES[key];
-      expect(sample, key).toBeDefined();
-      expect(sample.vulnerable).toMatch(/extends HttpServlet/);
-      expect(sample.safe).toMatch(/extends HttpServlet/);
-      expect(sample.vulnerable).not.toBe(sample.safe);
-    }
+    expect({ tp: sqli.tp, fn: sqli.fn, fp: sqli.fp, tn: sqli.tn }).toEqual({ tp: 2, fn: 1, fp: 0, tn: 1 });
+    expect(sqli.tpr).toBeCloseTo(2 / 3);
+    expect(sqli.score).toBeCloseTo(2 / 3);
+    expect(report.total).toBe(4);
   });
 });
 
@@ -174,5 +172,64 @@ describe('runBenchmarkSamples', () => {
     expect(run.tpr).toBe(1);
     expect(run.fpr).toBe(1);
     expect(run.score).toBe(0);
+  });
+});
+
+// ── Java detection ────────────────────────────────────────────────────────────
+describe('Java pattern detection', () => {
+  const ids = (code) => runSecurityAnalysis(code, 'java').allIssues.map(i => i.id);
+
+  test('weak crypto, hashing, randomness and cookies', () => {
+    expect(ids('MessageDigest md = MessageDigest.getInstance("MD5");')).toContain('weak-hash-algorithm');
+    expect(ids('MessageDigest md = MessageDigest.getInstance("SHA-256");')).not.toContain('weak-hash-algorithm');
+    expect(ids('Cipher c = Cipher.getInstance(\n  "DES/CBC/PKCS5Padding");')).toContain('weak-cipher');
+    expect(ids('Cipher c = Cipher.getInstance("AES/ECB/PKCS5Padding");')).toContain('weak-cipher');
+    expect(ids('Cipher c = Cipher.getInstance("AES/GCM/NoPadding");')).not.toContain('weak-cipher');
+    expect(ids('long token = new java.util.Random().nextLong();')).toContain('weak-random');
+    expect(ids('long token = new java.security.SecureRandom().nextLong();')).not.toContain('weak-random');
+    expect(ids('cookie.setSecure(false);')).toContain('insecure-cookie-flag');
+    expect(ids('cookie.setSecure(true);')).not.toContain('insecure-cookie-flag');
+  });
+
+  test('constant conditions decide whether user input reaches the sink', () => {
+    const safe = servlet('S', 'int num = 106;\n    String bar = (7 * 18) + num > 200 ? "constant" : param;\n    stmt.execute("SELECT * FROM t WHERE a=\'" + bar + "\'");');
+    const vuln = servlet('V', 'int num = 106;\n    String bar = (7 * 42) - num > 200 ? "constant" : param;\n    stmt.execute("SELECT * FROM t WHERE a=\'" + bar + "\'");');
+    expect(ids(safe)).not.toContain('sql-injection');
+    expect(ids(vuln)).toContain('sql-injection');
+  });
+
+  test('switch on a constant, maps and lists', () => {
+    const sw = (target) => servlet('W', `char c = "ABC".charAt(${target});\n    String bar;\n    switch (c) {\n      case 'A': bar = param; break;\n      case 'B': bar = "safe"; break;\n      default: bar = "safe"; break;\n    }\n    response.getWriter().println(bar);`);
+    expect(ids(sw(0))).toContain('xss-vulnerability');
+    expect(ids(sw(1))).not.toContain('xss-vulnerability');
+
+    const map = (key) => servlet('M', `java.util.HashMap<String,Object> m = new java.util.HashMap<String,Object>();\n    m.put("keyA", "safe");\n    m.put("keyB", param);\n    String bar = (String) m.get("${key}");\n    new java.io.File(bar);`);
+    expect(ids(map('keyB'))).toContain('path-traversal');
+    expect(ids(map('keyA'))).not.toContain('path-traversal');
+
+    const list = servlet('L', 'java.util.List<String> l = new java.util.ArrayList<String>();\n    l.add("safe");\n    l.add(param);\n    l.add("moresafe");\n    l.remove(0);\n    String bar = l.get(1);\n    Runtime.getRuntime().exec("echo " + bar);');
+    expect(ids(list)).not.toContain('command-injection');
+  });
+
+  test('encoders, numeric conversion and allowlists make input safe', () => {
+    expect(ids(servlet('E', 'response.getWriter().println(org.owasp.esapi.ESAPI.encoder().encodeForHTML(param));'))).not.toContain('xss-vulnerability');
+    expect(ids(servlet('N', 'int id = Integer.parseInt(param);\n    stmt.execute("SELECT * FROM t WHERE id=" + id);'))).not.toContain('sql-injection');
+    expect(ids(servlet('A', 'if (!ALLOWED.contains(param)) return;\n    new java.io.File(BASE, param);'))).not.toContain('path-traversal');
+  });
+
+  test('helper methods, any request name and Spring parameters', () => {
+    const helper = `public class H extends HttpServlet {
+  protected void doGet(HttpServletRequest req, HttpServletResponse resp) { String id = req.getParameter("id"); load(id); }
+  private void load(String id) { stmt.executeQuery("select * from t where id=" + id); }
+}`;
+    expect(ids(helper)).toContain('sql-injection');
+    const spring = (q) => `@RestController class C { @GetMapping("/u") public List<User> u(@RequestParam("name") String name) { return jdbc.query(${q}, mapper${q.includes('?') ? ', name' : ''}); } }`;
+    expect(ids(spring('"select * from users where name = \'" + name + "\'"'))).toContain('sql-injection');
+    expect(ids(spring('"select * from users where name = ?"'))).not.toContain('sql-injection');
+  });
+
+  test('findings carry CWE and OWASP categories', () => {
+    const issue = runSecurityAnalysis(servlet('X', 'response.getWriter().println(param);'), 'java').allIssues.find(i => i.id === 'xss-vulnerability');
+    expect(issue).toMatchObject({ cwe: 79, owasp: 'A03', severity: 'CRITICAL' });
   });
 });

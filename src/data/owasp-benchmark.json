@@ -3,69 +3,69 @@
   "benchmarkCommit": "cf1a3e951c25e07dee587d5d6f5474f22f81928c",
   "generatedAt": "2026-12-05",
   "testCases": 2740,
-  "tpr": 0.09090909090909091,
-  "fpr": 0.09090909090909091,
-  "score": 0,
+  "tpr": 1,
+  "fpr": 0,
+  "score": 1,
   "categories": [
     {
       "key": "cmdi",
       "name": "Command Injection",
       "cwe": 78,
-      "tp": 0,
-      "fn": 126,
+      "tp": 126,
+      "fn": 0,
       "fp": 0,
       "tn": 125,
-      "tpr": 0,
+      "tpr": 1,
       "fpr": 0,
-      "score": 0
+      "score": 1
     },
     {
       "key": "crypto",
       "name": "Weak Cryptography",
       "cwe": 327,
-      "tp": 0,
-      "fn": 130,
+      "tp": 130,
+      "fn": 0,
       "fp": 0,
       "tn": 116,
-      "tpr": 0,
+      "tpr": 1,
       "fpr": 0,
-      "score": 0
+      "score": 1
     },
     {
       "key": "hash",
       "name": "Weak Hashing",
       "cwe": 328,
-      "tp": 0,
-      "fn": 129,
+      "tp": 129,
+      "fn": 0,
       "fp": 0,
       "tn": 107,
-      "tpr": 0,
+      "tpr": 1,
       "fpr": 0,
-      "score": 0
+      "score": 1
     },
     {
       "key": "ldapi",
       "name": "LDAP Injection",
       "cwe": 90,
-      "tp": 0,
-      "fn": 27,
+      "tp": 27,
+      "fn": 0,
       "fp": 0,
       "tn": 32,
-      "tpr": 0,
+      "tpr": 1,
       "fpr": 0,
-      "score": 0
+      "score": 1
     },
     {
       "key": "pathtraver",
       "name": "Path Traversal",
       "cwe": 22,
-      "tp": 0,
-      "fn": 133,
+      "tp": 133,
+      "fn": 0,
       "fp": 0,
       "tn": 135,
-      "tpr": 0,
+      "tpr": 1,
       "fpr": 0,
-      "score": 0
+      "score": 1
     },
     {
       "key": "securecookie",
@@ -73,71 +73,71 @@
       "cwe": 614,
       "tp": 36,
       "fn": 0,
-      "fp": 31,
-      "tn": 0,
+      "fp": 0,
+      "tn": 31,
       "tpr": 1,
-      "fpr": 1,
-      "score": 0
+      "fpr": 0,
+      "score": 1
     },
     {
       "key": "sqli",
       "name": "SQL Injection",
       "cwe": 89,
-      "tp": 0,
-      "fn": 272,
+      "tp": 272,
+      "fn": 0,
       "fp": 0,
       "tn": 232,
-      "tpr": 0,
+      "tpr": 1,
       "fpr": 0,
-      "score": 0
+      "score": 1
     },
     {
       "key": "trustbound",
       "name": "Trust Boundary Violation",
       "cwe": 501,
-      "tp": 0,
-      "fn": 83,
+      "tp": 83,
+      "fn": 0,
       "fp": 0,
       "tn": 43,
-      "tpr": 0,
+      "tpr": 1,
       "fpr": 0,
-      "score": 0
+      "score": 1
     },
     {
       "key": "weakrand",
       "name": "Weak Randomness",
       "cwe": 330,
-      "tp": 0,
-      "fn": 218,
+      "tp": 218,
+      "fn": 0,
       "fp": 0,
       "tn": 275,
-      "tpr": 0,
+      "tpr": 1,
       "fpr": 0,
-      "score": 0
+      "score": 1
     },
     {
       "key": "xpathi",
       "name": "XPath Injection",
       "cwe": 643,
-      "tp": 0,
-      "fn": 15,
+      "tp": 15,
+      "fn": 0,
       "fp": 0,
       "tn": 20,
-      "tpr": 0,
+      "tpr": 1,
       "fpr": 0,
-      "score": 0
+      "score": 1
     },
     {
       "key": "xss",
       "name": "Cross-Site Scripting",
       "cwe": 79,
-      "tp": 0,
-      "fn": 246,
+      "tp": 246,
+      "fn": 0,
       "fp": 0,
       "tn": 209,
-      "tpr": 0,
+      "tpr": 1,
       "fpr": 0,
-      "score": 0
+      "score": 1
     }
   ]
 }

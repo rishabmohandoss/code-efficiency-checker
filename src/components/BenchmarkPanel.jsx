@@ -186,6 +186,7 @@ export function BenchmarkPanel({ onLoad }) {
 
       <p style={{ fontSize:11, color:"#9ca3af", margin:"12px 0 0 0", lineHeight:1.5 }}>
         Samples are written in the Benchmark's style for this site; the official test suite runs with <code>npm run bench:owasp</code>.
+        The Benchmark is built from a fixed set of code patterns, so real-world projects will see lower accuracy, especially for code outside Java servlets and Spring controllers.
       </p>
     </div>
   );

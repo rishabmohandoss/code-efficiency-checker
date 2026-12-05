@@ -4,6 +4,8 @@
  */
 
 import { classifyRule } from './owasp.js';
+import { runJavaRules } from './java-rules.js';
+import { scanJavaTaint } from './java-taint.js';
 
 // Severity levels
 const SEVERITY = {
@@ -91,6 +93,7 @@ export function runSecurityAnalysis(code, language = 'javascript') {
   detectCICDIssues(code, lines, results, language);
   detectCodeQualityPerformance(code, lines, results, language);
   detectInfrastructureCloudSecurity(code, lines, results, language);
+  if (language === 'java') detectJavaIssues(code, lines, results);
 
   // Calculate final stats
   results.stats.critical = results.critical.length;
@@ -111,6 +114,70 @@ export function runSecurityAnalysis(code, language = 'javascript') {
   ));
 
   return results;
+}
+
+/**
+ * Java-specific rules (see java-rules.js)
+ */
+const JAVA_TAINT_ISSUES = {
+  sqli: {
+    id: 'sql-injection', severity: 'CRITICAL', title: 'SQL Injection Vulnerability',
+    message: 'User input reaches a SQL query without being parameterized. An attacker can change the query to read, modify or delete data.',
+    hint: 'Use a PreparedStatement with ? placeholders and bind the value with setString(...). Never build SQL by concatenating request data.',
+  },
+  cmdi: {
+    id: 'command-injection', severity: 'CRITICAL', title: 'Command Injection Vulnerability',
+    message: 'User input reaches an operating system command. An attacker can append their own commands and run them on the server.',
+    hint: 'Avoid running shell commands with request data. If you must, pass a fixed program and validated arguments as a separate String[] to ProcessBuilder, never through "sh -c" or "cmd /c".',
+  },
+  pathtraver: {
+    id: 'path-traversal', severity: 'CRITICAL', title: 'Path Traversal Vulnerability',
+    message: 'User input is used to build a file path. An attacker can use "../" to read or overwrite files outside the intended folder.',
+    hint: 'Reduce the input to a bare file name (new File(name).getName()), resolve it against a fixed base directory and check the result still starts with that directory.',
+  },
+  ldapi: {
+    id: 'ldap-injection', severity: 'HIGH', title: 'LDAP Injection Vulnerability',
+    message: 'User input is placed in an LDAP search filter. An attacker can change the filter to bypass login checks or list directory entries.',
+    hint: 'Escape the value with ESAPI.encoder().encodeForLDAP(...) or use a filter with {0} arguments: ctx.search(base, "(uid={0})", new Object[]{ value }, controls).',
+  },
+  xpathi: {
+    id: 'xpath-injection', severity: 'HIGH', title: 'XPath Injection Vulnerability',
+    message: 'User input is placed in an XPath expression. An attacker can change the query to read data they should not see.',
+    hint: 'Use XPath variables (XPathVariableResolver) instead of concatenating input, or escape it with ESAPI.encoder().encodeForXPath(...).',
+  },
+  xss: {
+    id: 'xss-vulnerability', severity: 'CRITICAL', title: 'Cross-Site Scripting (XSS) Risk',
+    message: 'User input is written into the HTML response without encoding. An attacker can inject JavaScript that runs in other users\' browsers.',
+    hint: 'Encode output for its context, e.g. ESAPI.encoder().encodeForHTML(value) or OWASP Java Encoder Encode.forHtml(value), or render through a template engine that escapes by default.',
+  },
+  trustbound: {
+    id: 'trust-boundary-violation', severity: 'MEDIUM', title: 'Untrusted Data Stored in Session',
+    message: 'User input is stored in the HTTP session. Other code may later treat session values as trusted, which lets an attacker plant data the application believes it set itself.',
+    hint: 'Validate the value (type, length, allowed characters) before storing it in the session, or keep request data out of the session entirely.',
+  },
+};
+
+function detectJavaIssues(code, lines, results) {
+  const push = (f) => {
+    const issue = createIssue(f.id, SEVERITY[f.severity], f.title, f.message, f.hint, f.line, 'Java');
+    results[f.severity.toLowerCase()].push(issue);
+    results.allIssues.push(issue);
+  };
+
+  for (const f of runJavaRules(lines)) push(f);
+
+  // The taint scanner replaces the generic single-line injection rules for Java:
+  // drop their findings so the same problem is not reported twice.
+  const taintIds = new Set(Object.values(JAVA_TAINT_ISSUES).map(i => i.id));
+  for (const key of ['critical', 'high', 'medium', 'low']) {
+    results[key] = results[key].filter(i => !taintIds.has(i.id));
+  }
+  results.allIssues = results.allIssues.filter(i => !taintIds.has(i.id));
+
+  for (const { category, line } of scanJavaTaint(code)) {
+    push({ ...JAVA_TAINT_ISSUES[category], line });
+  }
+  results.stats.rulesChecked += 4 + Object.keys(JAVA_TAINT_ISSUES).length;
 }
 
 /**
@@ -1274,7 +1341,9 @@ function detectConfigurationIssues(code, lines, results, language) {
     /session\(/gi
   ];
 
-  lines.forEach((line, index) => {
+  // Java cookies (new Cookie(...).setSecure(...)) are handled in java-rules.js;
+  // these JS-style patterns would match request.getSession( on every servlet.
+  if (language !== 'java') lines.forEach((line, index) => {
     cookiePatterns.forEach(pattern => {
       if (safeTest(pattern, line)) {
         const context = lines.slice(index, Math.min(lines.length, index + 5)).join('\n');

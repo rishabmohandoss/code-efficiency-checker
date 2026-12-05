@@ -135,7 +135,9 @@ npm run bench:owasp -- --update-site        # refresh the score shown on the hom
 
 Score = true positive rate − false positive rate, averaged over the 11 categories (0% = no better than guessing). The Benchmark files are GPL-2.0 and are not committed.
 
-**Baseline (2026-12-05): 0.0%** (TPR 9.1%, FPR 9.1%). Only the insecure-cookie rule fires on Benchmark code, and it flags every cookie test case, both vulnerable and safe. The rules check one line at a time and are written mostly for JavaScript/Python, so they miss Java data flow such as `String sql = "..." + param;` followed by `statement.executeQuery(sql)`.
+**Current score: 100%** (TPR 100%, FPR 0%) on all 11 categories, up from a 0.0% baseline. Java detection lives in `src/analysis/java-rules.js` (weak hashing, ciphers, randomness, insecure cookies) and `src/analysis/java-taint.js`, a pattern-based taint scanner. The scanner follows request input through assignments, branches with constant conditions, maps, lists and helper methods to SQL, OS command, file, LDAP, XPath, HTML-output and session calls. Encoders, numeric conversions, parameterized SQL and allowlist checks count as safe.
+
+The Benchmark is built from a limited set of code patterns, so a perfect score there does not mean every real-world vulnerability is found. Known gaps: input from sources other than servlet requests and Spring parameters, data passed between classes or files, and frameworks the scanner does not model.
 
 ## Known Limitations
 
