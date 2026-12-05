@@ -8,7 +8,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { runSecurityAnalysis } from '../src/analysis/security-engine.js';
-import { RULE_CLASSIFICATION, OWASP_TOP_10, buildOwaspReport, classifyRule } from '../src/analysis/owasp.js';
+import { RULE_CLASSIFICATION, OWASP_TOP_10, BENCHMARK_CATEGORIES, buildOwaspReport, classifyRule } from '../src/analysis/owasp.js';
+import { BENCHMARK_SAMPLES } from '../src/utils/owaspBenchmarkSamples.js';
 import { scoreBenchmark } from '../scripts/owasp-benchmark.js';
 import { parseArgs, scanLocal, toSarif } from '../scripts/scan.js';
 
@@ -102,6 +103,18 @@ describe('scoreBenchmark', () => {
     expect(sqli.tpr).toBeCloseTo(0.5);
     expect(sqli.score).toBeCloseTo(0.5);
     expect(report.total).toBe(3);
+  });
+});
+
+describe('Benchmark-style samples', () => {
+  test('every Benchmark category has a vulnerable and a safe Java sample', () => {
+    for (const key of Object.keys(BENCHMARK_CATEGORIES)) {
+      const sample = BENCHMARK_SAMPLES[key];
+      expect(sample, key).toBeDefined();
+      expect(sample.vulnerable).toMatch(/extends HttpServlet/);
+      expect(sample.safe).toMatch(/extends HttpServlet/);
+      expect(sample.vulnerable).not.toBe(sample.safe);
+    }
   });
 });
 

@@ -20,7 +20,7 @@ import { runAnalysis } from './analysis/engine.js';
 import { runSecurityAnalysis, getBeginnerExplanation as getSecurityBeginnerExplanation } from './analysis/security-engine.js';
 import { buildOwaspReport } from './analysis/owasp.js';
 import { OwaspPanel, CweTag } from './components/OwaspPanel.jsx';
-import { BenchmarkCard } from './components/BenchmarkCard.jsx';
+import { BenchmarkPanel } from './components/BenchmarkPanel.jsx';
 import { parseGitHubUrl, fetchGitHubFile, analyzeGitHubRepository } from './utils/github.js';
 import { TextScramble } from './components/ui/text-scramble.jsx';
 import { EXAMPLE_LIST } from './utils/examples.js';
@@ -89,6 +89,7 @@ function App() {
   const [repoProgress, setRepoProgress] = useState(null);
   const [beginnerMode, setBeginnerMode] = useState(false);
   const [showExamples, setShowExamples] = useState(false);
+  const [showBenchmark, setShowBenchmark] = useState(false);
   const [analysisMode, setAnalysisMode] = useState("performance"); // "performance" or "security"
   const fileInputRef = useRef(null);
   const abortControllerRef = useRef(null);
@@ -620,7 +621,7 @@ function App() {
                     ))}
                   </select>
                   <button
-                    onClick={() => setShowExamples(!showExamples)}
+                    onClick={() => { setShowExamples(!showExamples); setShowBenchmark(false); }}
                     style={{
                       padding:"10px 20px",
                       background:"rgba(139, 92, 246, 0.1)",
@@ -638,6 +639,26 @@ function App() {
                     onMouseOut={(e) => e.target.style.background = "rgba(139, 92, 246, 0.1)"}
                   >
                     Try Example {showExamples ? "▲" : "▼"}
+                  </button>
+                  <button
+                    onClick={() => { setShowBenchmark(!showBenchmark); setShowExamples(false); }}
+                    style={{
+                      padding:"10px 20px",
+                      background: showBenchmark ? "rgba(245, 158, 11, 0.18)" : "rgba(245, 158, 11, 0.1)",
+                      border:"1px solid rgba(245, 158, 11, 0.35)",
+                      borderRadius:6,
+                      color:"#fbbf24",
+                      fontSize:14,
+                      fontWeight:500,
+                      cursor:"pointer",
+                      transition:"all 0.2s ease",
+                      fontFamily:"inherit",
+                      whiteSpace:"nowrap"
+                    }}
+                    onMouseOver={(e) => e.currentTarget.style.background = "rgba(245, 158, 11, 0.18)"}
+                    onMouseOut={(e) => e.currentTarget.style.background = showBenchmark ? "rgba(245, 158, 11, 0.18)" : "rgba(245, 158, 11, 0.1)"}
+                  >
+                    Try OWASP Benchmark {showBenchmark ? "▲" : "▼"}
                   </button>
                 </div>
                 {showExamples && (
@@ -686,6 +707,18 @@ function App() {
                       ))}
                     </div>
                   </div>
+                )}
+                {showBenchmark && (
+                  <BenchmarkPanel
+                    onLoad={(sampleCode) => {
+                      setCode(sampleCode);
+                      setLanguage("java");
+                      setAnalysisMode("owasp");
+                      setShowBenchmark(false);
+                      setResult(null);
+                      setError("");
+                    }}
+                  />
                 )}
               </>
             )}
@@ -1475,9 +1508,6 @@ function App() {
             )}
           </div>
         )}
-
-        {/* OWASP Benchmark accuracy card */}
-        <BenchmarkCard />
 
         {/* Footer */}
         <footer style={{ marginTop:64, paddingTop:24, borderTop:"1px solid rgba(255,255,255,0.1)", textAlign:"center" }}>

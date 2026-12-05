@@ -60,7 +60,7 @@ export function OwaspPanel({ issues, title = "OWASP Top 10 (2021) Check" }) {
 
       <p style={{ fontSize:12, color:"#9ca3af", margin:"14px 0 0 0", lineHeight:1.5 }}>
         "No issues" means none of this tool's pattern rules matched — not a guarantee the code is safe.
-        See the OWASP Benchmark results below for how accurate these rules are.
+        Open "Try OWASP Benchmark" above to see how accurate these rules are.
       </p>
     </div>
   );
