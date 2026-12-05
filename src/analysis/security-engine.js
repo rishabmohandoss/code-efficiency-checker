@@ -3,6 +3,8 @@
  * Detects deployment security vulnerabilities, secrets, and OWASP Top 10 issues
  */
 
+import { classifyRule } from './owasp.js';
+
 // Severity levels
 const SEVERITY = {
   CRITICAL: 'CRITICAL',
@@ -25,6 +27,7 @@ function safeTest(pattern, str) {
 
 // Helper to create security issue
 function createIssue(id, severity, title, message, hint, line = null, category = 'Security') {
+  const classification = classifyRule(id);
   return {
     id,
     severity,
@@ -33,6 +36,8 @@ function createIssue(id, severity, title, message, hint, line = null, category =
     hint,
     line,
     category,
+    cwe: classification ? classification.cwe : null,
+    owasp: classification ? classification.owasp : null,
     impact: calculateImpact(severity)
   };
 }

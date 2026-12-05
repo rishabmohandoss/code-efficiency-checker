@@ -106,7 +106,36 @@ These patterns indicate code that looks right but breaks under real-world condit
 npm test
 ```
 
-21 tests covering all rule types, edge cases (multi-line comments, indentation styles), and regression tests for known bugs.
+Covers all rule types, edge cases (multi-line comments, indentation styles), regression tests for known bugs, the OWASP/CWE mapping, benchmark scoring and the scan CLI.
+
+## Scanning from the command line
+
+The same engines the website uses can run on a local folder, a single file, or a public GitHub repo:
+
+```bash
+npm run scan -- .                                         # security scan of the current folder
+npm run scan -- https://github.com/owner/repo --mode owasp
+npm run scan -- src --mode performance
+npm run scan -- src --format sarif --out results.sarif    # for GitHub code scanning
+npm run scan -- src --fail-on high                        # exit 1 on HIGH/CRITICAL findings (CI)
+```
+
+Modes: `performance`, `security`, `owasp` (security findings grouped into the OWASP Top 10 2021). Formats: `text`, `json`, `sarif`.
+
+## OWASP Benchmark
+
+Security findings carry a CWE id and an OWASP Top 10 (2021) category (`src/analysis/owasp.js`). The security engine is scored against the [OWASP Benchmark](https://owasp.org/www-project-benchmark/) (Java v1.2, 2,740 test cases):
+
+```bash
+npm run bench:owasp                         # downloads the Benchmark into .cache/ on first run
+npm run bench:owasp -- --path ~/BenchmarkJava
+npm run bench:owasp -- --min-score 10       # exit 1 if the score drops below 10%
+npm run bench:owasp -- --update-site        # refresh the score shown on the homepage
+```
+
+Score = true positive rate − false positive rate, averaged over the 11 categories (0% = no better than guessing). The Benchmark files are GPL-2.0 and are not committed.
+
+**Baseline (2026-12-05): 0.0%** (TPR 9.1%, FPR 9.1%). Only the insecure-cookie rule fires on Benchmark code, and it flags every cookie test case, both vulnerable and safe. The rules check one line at a time and are written mostly for JavaScript/Python, so they miss Java data flow such as `String sql = "..." + param;` followed by `statement.executeQuery(sql)`.
 
 ## Known Limitations
 

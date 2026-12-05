@@ -18,6 +18,10 @@ import {
 import { cleanLines, detectIndentSize, nestingDepthFactory, hasNestedLoops, hasLinearScanInLoop, maxLoopDepth } from './utils/codeAnalysis.js';
 import { runAnalysis } from './analysis/engine.js';
 import { runSecurityAnalysis, getBeginnerExplanation as getSecurityBeginnerExplanation } from './analysis/security-engine.js';
+import { buildOwaspReport } from './analysis/owasp.js';
+import { OwaspPanel, CweTag } from './components/OwaspPanel.jsx';
+import { BenchmarkCard } from './components/BenchmarkCard.jsx';
+import { parseGitHubUrl, fetchGitHubFile, analyzeGitHubRepository } from './utils/github.js';
 import { TextScramble } from './components/ui/text-scramble.jsx';
 import { EXAMPLE_LIST } from './utils/examples.js';
 import { getBeginnerExplanation, calculateImpactScore } from './utils/beginnerExplanations.js';
@@ -57,175 +61,20 @@ const SEVERITY_COLORS = {
   LOW:      { bg:"rgba(107, 114, 128, 0.08)", border:"rgba(107, 114, 128, 0.3)", text:"#9ca3af", badge:"#6b7280" },
 };
 
-// ── GITHUB INTEGRATION ────────────────────────────────────────────────────────
+// ── GitHub integration: see src/utils/github.js ──────────────────────────────
 
-// Parse GitHub URL to extract owner, repo, branch, path
-function parseGitHubUrl(url) {
-  // Strip query strings, hash fragments, and trailing slashes before parsing
-  const cleaned = url.trim().split(/[?#]/)[0].replace(/\/+$/, "");
-  const match = cleaned.match(/github\.com\/([^\/]+)\/([^\/]+)(?:\/(?:blob|tree)\/([^\/]+)(?:\/(.+))?)?/);
-  if (!match) return null;
-
-  let [, owner, repo, branch, path] = match;
-  repo = repo.replace(/\.git$/, ""); // handle clone-style URLs
-  const isRepoUrl = !path || path.trim() === "";
-
-  // branch is null when not present in the URL; the real default branch
-  // (main, master, etc.) is resolved via the API instead of assuming "main"
-  return { owner, repo, branch: branch || null, path, isRepoUrl };
-}
-
-// Decode base64 as UTF-8 (bare atob() mangles any non-ASCII source code)
-function decodeBase64Utf8(b64) {
-  const binary = atob(b64.replace(/\s/g, ""));
-  const bytes = Uint8Array.from(binary, ch => ch.charCodeAt(0));
-  return new TextDecoder("utf-8").decode(bytes);
-}
-
-// fetch() with a timeout layered on top of the caller's abort signal
-async function fetchWithTimeout(url, signal, timeoutMs = GITHUB_TIMEOUT) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const onAbort = () => controller.abort();
-  if (signal) {
-    if (signal.aborted) controller.abort();
-    else signal.addEventListener("abort", onAbort, { once: true });
-  }
-  try {
-    return await fetch(url, { signal: controller.signal });
-  } catch (err) {
-    // Distinguish caller-cancel from timeout so the UI message is accurate
-    if (err.name === "AbortError" && !(signal && signal.aborted)) {
-      throw new Error(`Request timed out after ${timeoutMs / 1000}s`);
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-    if (signal) signal.removeEventListener("abort", onAbort);
-  }
-}
-
-// Turn GitHub API failures into actionable error messages
-function githubApiError(res) {
-  if ((res.status === 403 || res.status === 429) && res.headers.get("x-ratelimit-remaining") === "0") {
-    const reset = res.headers.get("x-ratelimit-reset");
-    const when = reset ? new Date(Number(reset) * 1000).toLocaleTimeString() : "later";
-    return new Error(`GitHub API rate limit reached (60 requests/hour for unauthenticated use). Try again after ${when}.`);
-  }
-  if (res.status === 404) {
-    return new Error("Repository, branch, or file not found. Check the URL (private repos are not supported).");
-  }
-  return new Error(`GitHub API error: ${res.status} ${res.statusText}`);
-}
-
-// Resolve the repo's actual default branch when the URL doesn't specify one
-async function resolveBranch(info, signal) {
-  if (info.branch) return info.branch;
-  const res = await fetchWithTimeout(`https://api.github.com/repos/${info.owner}/${info.repo}`, signal);
-  if (!res.ok) throw githubApiError(res);
-  const data = await res.json();
-  return data.default_branch || "main";
-}
-
-// Fetch content of a single file from GitHub.
-// Uses raw.githubusercontent.com first (no API rate limit, no base64),
-// falling back to the contents API if that fails.
-async function fetchGitHubFile(info, signal) {
-  const { owner, repo, path } = info;
-  const branch = await resolveBranch(info, signal);
-
-  const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${encodeURIComponent(branch)}/${path}`;
-  try {
-    const rawRes = await fetchWithTimeout(rawUrl, signal);
-    if (rawRes.ok) return await rawRes.text();
-  } catch (err) {
-    if (err.name === "AbortError") throw err;
-    // fall through to the API
-  }
-
-  const apiUrl = `https://api.github.com/repos/${owner}/${repo}/contents/${path}?ref=${encodeURIComponent(branch)}`;
-  const res = await fetchWithTimeout(apiUrl, signal);
-  if (!res.ok) throw githubApiError(res);
-
-  const data = await res.json();
-  if (data.encoding === "base64" && data.content) {
-    return decodeBase64Utf8(data.content);
-  }
-  // The contents API omits content for files over 1MB
-  throw new Error("File is too large or has an unexpected encoding");
-}
-
-// Fetch repository tree (all files)
-async function fetchGitHubRepoTree(info, signal) {
-  const { owner, repo } = info;
-  const branch = await resolveBranch(info, signal);
-  const apiUrl = `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`;
-
-  const res = await fetchWithTimeout(apiUrl, signal, GITHUB_REPO_TIMEOUT);
-  if (!res.ok) throw githubApiError(res);
-
-  const data = await res.json();
-
-  // Filter for code files only
-  const codeExtensions = Object.keys(EXT_LANG);
-  const ignoredPaths = ['node_modules/', '.git/', 'dist/', 'build/', 'vendor/', 'test/', 'tests/', '__pycache__/'];
-
-  const codeFiles = data.tree
-    .filter(item => {
-      if (item.type !== 'blob') return false;
-      if (typeof item.size === 'number' && item.size > MAX_GITHUB_FILE_SIZE) return false;
-      if (ignoredPaths.some(p => item.path.includes(p))) return false;
-      const ext = item.path.split('.').pop().toLowerCase();
-      return codeExtensions.includes(ext);
-    })
-    .slice(0, MAX_REPO_FILES);
-
-  return { files: codeFiles, branch, truncated: Boolean(data.truncated) };
-}
-
-// Analyze entire repository (files fetched from raw.githubusercontent.com
-// in small parallel batches — avoids burning the 60/hr API quota on content)
-async function analyzeGitHubRepository(info, onProgress, signal, analysisMode = "performance") {
-  const { files, branch, truncated } = await fetchGitHubRepoTree(info, signal);
-  const results = new Array(files.length);
-  const BATCH_SIZE = 5;
-  let completed = 0;
-
-  const analyzeOne = async (file, index) => {
-    try {
-      const rawUrl = `https://raw.githubusercontent.com/${info.owner}/${info.repo}/${encodeURIComponent(branch)}/${file.path}`;
-      const res = await fetchWithTimeout(rawUrl, signal);
-      if (!res.ok) throw new Error(`Failed to fetch (${res.status})`);
-      const content = await res.text();
-
-      const ext = file.path.split('.').pop().toLowerCase();
-      const language = EXT_LANG[ext] || 'javascript';
-
-      const analysis = analysisMode === "security"
-        ? runSecurityAnalysis(content, language)
-        : runAnalysis(content, language);
-
-      results[index] = { path: file.path, language, analysis, size: file.size };
-    } catch (err) {
-      if (err.name === "AbortError") throw err;
-      results[index] = { path: file.path, error: err.message };
-    } finally {
-      completed++;
-      onProgress && onProgress({ current: completed, total: files.length, file: file.path });
-    }
-  };
-
-  for (let i = 0; i < files.length; i += BATCH_SIZE) {
-    const batch = files.slice(i, i + BATCH_SIZE).map((file, j) => analyzeOne(file, i + j));
-    await Promise.all(batch);
-  }
-
-  return {
-    repoName: `${info.owner}/${info.repo}`,
-    results,
-    truncated
-  };
-}
+// ── Analysis modes ───────────────────────────────────────────────────────────
+// "owasp" runs the security engine and adds the OWASP Top 10 checklist
+const isSecurityMode = (mode) => mode === "security" || mode === "owasp";
+const MODE_LABELS = { performance: "Performance", security: "Security", owasp: "OWASP Top 10" };
+const ANALYSIS_MODES = [
+  { id: "performance", label: "Performance", color: "#10b981", rgb: "16, 185, 129",
+    description: "Detects performance issues like nested loops, O(n²) complexity, and inefficient patterns." },
+  { id: "security", label: "Security", color: "#ef4444", rgb: "239, 68, 68",
+    description: "Detects security vulnerabilities like hardcoded secrets, SQL injection, XSS, and insecure configuration." },
+  { id: "owasp", label: "OWASP Top 10", color: "#f59e0b", rgb: "245, 158, 11",
+    description: "Runs the security checks and maps every finding to its CWE and OWASP Top 10 (2021) category, with a pass/fail checklist." },
+];
 
 // ── REACT COMPONENT ───────────────────────────────────────────────────────────
 
@@ -342,7 +191,8 @@ function App() {
       }
 
       // Run either performance or security analysis based on mode
-      if (analysisMode === "security") {
+      // ("owasp" mode uses the security engine and adds the Top 10 checklist)
+      if (isSecurityMode(analysisMode)) {
         analysisResult = runSecurityAnalysis(sourceCode, effectiveLanguage);
       } else {
         analysisResult = runAnalysis(sourceCode, effectiveLanguage);
@@ -424,6 +274,17 @@ function App() {
       yPos += space;
     };
 
+    // OWASP Top 10 checklist (OWASP mode only)
+    const addOwaspChecklist = (issues) => {
+      const report = buildOwaspReport({ allIssues: issues });
+      addText("OWASP Top 10 (2021) Check", 16, true);
+      report.categories.forEach(cat => {
+        const status = cat.status === 'fail' ? `ISSUES (${cat.findings.length})` : cat.status === 'pass' ? 'No issues' : 'Not checked';
+        addText(`${cat.id} ${cat.name}: ${status}`, 10);
+      });
+      addSpacing(10);
+    };
+
     // Title
     addText("Code Efficiency Analysis Report", 20, true);
     addText(`Generated: ${new Date().toLocaleString()}`, 10);
@@ -433,7 +294,7 @@ function App() {
     if (result.type === 'single') {
       addText("Analysis Summary", 16, true);
 
-      if (result.analysisMode === 'security') {
+      if (isSecurityMode(result.analysisMode)) {
         // Security mode stats
         addText(`Total Rules Checked: ${result.data.stats.rulesChecked || 0}`, 12);
         addText(`Critical Issues: ${result.data.stats.critical || 0}`, 12);
@@ -450,8 +311,10 @@ function App() {
       }
       addSpacing(10);
 
+      if (result.analysisMode === 'owasp') addOwaspChecklist(result.data.allIssues || []);
+
       // Issues
-      const issues = result.analysisMode === 'security' ? result.data.allIssues || [] : result.data.flags || [];
+      const issues = isSecurityMode(result.analysisMode) ? result.data.allIssues || [] : result.data.flags || [];
       if (issues.length > 0) {
         addText(`Issues Found (${issues.length})`, 16, true);
         addSpacing(5);
@@ -461,7 +324,7 @@ function App() {
         );
 
         sortedFlags.forEach((flag, i) => {
-          addText(`${i + 1}. ${flag.title} [${flag.severity}]`, 12, true);
+          addText(`${i + 1}. ${flag.title} [${flag.severity}]${flag.cwe ? ` CWE-${flag.cwe}${flag.owasp ? ` / OWASP ${flag.owasp}` : ''}` : ''}`, 12, true);
           addText(`${flag.message}`, 10);
 
           if (flag.hint) {
@@ -473,7 +336,7 @@ function App() {
           }
 
           if (beginnerMode) {
-            const explanation = result.analysisMode === 'security'
+            const explanation = isSecurityMode(result.analysisMode)
               ? getSecurityBeginnerExplanation(flag.id)
               : getBeginnerExplanation(flag.id);
 
@@ -491,7 +354,7 @@ function App() {
       }
 
       // Passed rules (performance mode only)
-      if (result.analysisMode !== 'security' && result.data.passed && result.data.passed.length > 0) {
+      if (!isSecurityMode(result.analysisMode) && result.data.passed && result.data.passed.length > 0) {
         addText(`Passed Rules (${result.data.passed.length})`, 16, true);
         result.data.passed.forEach((rule, i) => {
           if (i > 0 && i % 3 === 0) addSpacing(2);
@@ -501,7 +364,7 @@ function App() {
     } else if (result.type === 'repository') {
       addText(`Repository Analysis: ${result.data.repoName}`, 16, true);
       addText(`Files Analyzed: ${result.data.results.length}`, 12);
-      addText(`Analysis Mode: ${result.analysisMode === 'security' ? 'Security' : 'Performance'}`, 12);
+      addText(`Analysis Mode: ${MODE_LABELS[result.analysisMode] || 'Performance'}`, 12);
       addSpacing(10);
 
       // Aggregate statistics
@@ -521,7 +384,7 @@ function App() {
           });
 
           // Track severity breakdown for security mode
-          if (result.analysisMode === 'security' && file.analysis.stats) {
+          if (isSecurityMode(result.analysisMode) && file.analysis.stats) {
             acc.critical += file.analysis.stats.critical || 0;
             acc.high += file.analysis.stats.high || 0;
             acc.medium += file.analysis.stats.medium || 0;
@@ -534,7 +397,7 @@ function App() {
       const aggregatedFlags = Array.from(aggregated.flagsMap.values());
 
       addText(`Unique Issues Found: ${aggregatedFlags.length}`, 12);
-      if (result.analysisMode === 'security') {
+      if (isSecurityMode(result.analysisMode)) {
         addText(`Critical Issues: ${aggregated.critical}`, 12);
         addText(`High Issues: ${aggregated.high}`, 12);
         addText(`Medium Issues: ${aggregated.medium}`, 12);
@@ -543,6 +406,10 @@ function App() {
         addText(`Total Flags: ${aggregated.totalFailed}`, 12);
       }
       addSpacing(10);
+
+      if (result.analysisMode === 'owasp') {
+        addOwaspChecklist(result.data.results.flatMap(f => f.analysis?.allIssues || []));
+      }
 
       // Show aggregated issues
       if (aggregatedFlags.length > 0) {
@@ -554,7 +421,7 @@ function App() {
         );
 
         sortedFlags.forEach((flag, i) => {
-          addText(`${i + 1}. ${flag.title} [${flag.severity}]`, 12, true);
+          addText(`${i + 1}. ${flag.title} [${flag.severity}]${flag.cwe ? ` CWE-${flag.cwe}${flag.owasp ? ` / OWASP ${flag.owasp}` : ''}` : ''}`, 12, true);
           addText(`${flag.message}`, 10);
 
           if (flag.hint) {
@@ -568,7 +435,7 @@ function App() {
           addText(`Found in ${flag.files.length} file(s): ${flag.files.slice(0, 3).map(f => f.split('/').pop()).join(', ')}${flag.files.length > 3 ? ` +${flag.files.length - 3} more` : ''}`, 8);
 
           if (beginnerMode) {
-            const explanation = result.analysisMode === 'security'
+            const explanation = isSecurityMode(result.analysisMode)
               ? getSecurityBeginnerExplanation(flag.id)
               : getBeginnerExplanation(flag.id);
 
@@ -593,7 +460,7 @@ function App() {
         if (fileResult.error) {
           addText(`${i + 1}. ${fileResult.path} - Error: ${fileResult.error}`, 9);
         } else {
-          if (result.analysisMode === 'security') {
+          if (isSecurityMode(result.analysisMode)) {
             const stats = fileResult.analysis.stats || {};
             addText(`${i + 1}. ${fileResult.path} - Critical: ${stats.critical || 0} | High: ${stats.high || 0} | Score: ${fileResult.analysis.securityScore || 0}/100`, 9);
           } else {
@@ -907,63 +774,34 @@ function App() {
               <div style={{ marginBottom:12, fontSize:14, fontWeight:500, color:"#e5e7eb" }}>
                 Analysis Mode:
               </div>
-              <div style={{ display:"flex", gap:12 }}>
-                <button
-                  onClick={() => setAnalysisMode("performance")}
-                  style={{
-                    flex:1,
-                    padding:"12px 16px",
-                    background: analysisMode === "performance" ? "rgba(16, 185, 129, 0.15)" : "rgba(255,255,255,0.05)",
-                    border: analysisMode === "performance" ? "1px solid rgba(16, 185, 129, 0.4)" : "1px solid rgba(255,255,255,0.1)",
-                    borderRadius:6,
-                    color: analysisMode === "performance" ? "#10b981" : "#9ca3af",
-                    fontSize:14,
-                    fontWeight:500,
-                    cursor:"pointer",
-                    transition:"all 0.2s ease",
-                    fontFamily:"inherit"
-                  }}
-                  onMouseOver={(e) => {
-                    if (analysisMode !== "performance") {
-                      e.target.style.background = "rgba(255,255,255,0.08)";
-                    }
-                  }}
-                  onMouseOut={(e) => {
-                    if (analysisMode !== "performance") {
-                      e.target.style.background = "rgba(255,255,255,0.05)";
-                    }
-                  }}
-                >
-                  Performance
-                </button>
-                <button
-                  onClick={() => setAnalysisMode("security")}
-                  style={{
-                    flex:1,
-                    padding:"12px 16px",
-                    background: analysisMode === "security" ? "rgba(239, 68, 68, 0.15)" : "rgba(255,255,255,0.05)",
-                    border: analysisMode === "security" ? "1px solid rgba(239, 68, 68, 0.4)" : "1px solid rgba(255,255,255,0.1)",
-                    borderRadius:6,
-                    color: analysisMode === "security" ? "#ef4444" : "#9ca3af",
-                    fontSize:14,
-                    fontWeight:500,
-                    cursor:"pointer",
-                    transition:"all 0.2s ease",
-                    fontFamily:"inherit"
-                  }}
-                  onMouseOver={(e) => {
-                    if (analysisMode !== "security") {
-                      e.target.style.background = "rgba(255,255,255,0.08)";
-                    }
-                  }}
-                  onMouseOut={(e) => {
-                    if (analysisMode !== "security") {
-                      e.target.style.background = "rgba(255,255,255,0.05)";
-                    }
-                  }}
-                >
-                  Security
-                </button>
+              <div style={{ display:"flex", gap:12, flexWrap:"wrap" }}>
+                {ANALYSIS_MODES.map(mode => {
+                  const active = analysisMode === mode.id;
+                  return (
+                    <button
+                      key={mode.id}
+                      onClick={() => setAnalysisMode(mode.id)}
+                      aria-pressed={active}
+                      style={{
+                        flex:"1 1 140px",
+                        padding:"12px 16px",
+                        background: active ? `rgba(${mode.rgb}, 0.15)` : "rgba(255,255,255,0.05)",
+                        border: active ? `1px solid rgba(${mode.rgb}, 0.4)` : "1px solid rgba(255,255,255,0.1)",
+                        borderRadius:6,
+                        color: active ? mode.color : "#9ca3af",
+                        fontSize:14,
+                        fontWeight:500,
+                        cursor:"pointer",
+                        transition:"all 0.2s ease",
+                        fontFamily:"inherit"
+                      }}
+                      onMouseOver={(e) => { if (!active) e.currentTarget.style.background = "rgba(255,255,255,0.08)"; }}
+                      onMouseOut={(e) => { if (!active) e.currentTarget.style.background = "rgba(255,255,255,0.05)"; }}
+                    >
+                      {mode.label}
+                    </button>
+                  );
+                })}
               </div>
               <p style={{
                 fontSize:12,
@@ -971,9 +809,7 @@ function App() {
                 margin:"12px 0 0 0",
                 lineHeight:1.5
               }}>
-                {analysisMode === "performance"
-                  ? "Detects performance issues like nested loops, O(n²) complexity, and inefficient patterns."
-                  : "Detects security vulnerabilities like hardcoded secrets, SQL injection, XSS, and OWASP Top 10 issues."}
+                {ANALYSIS_MODES.find(m => m.id === analysisMode)?.description}
               </p>
             </div>
 
@@ -1029,7 +865,7 @@ function App() {
                   gap:16,
                   marginBottom:24
                 }}>
-                  {result.analysisMode === "security" ? (
+                  {isSecurityMode(result.analysisMode) ? (
                     // Security Stats
                     [
                       { label: "Critical", value: result.data.stats.critical, color: result.data.stats.critical > 0 ? "#ef4444" : "#6b7280" },
@@ -1081,8 +917,13 @@ function App() {
                   )}
                 </div>
 
+                {/* OWASP Top 10 checklist (OWASP mode only) */}
+                {result.analysisMode === "owasp" && (
+                  <OwaspPanel issues={result.data.allIssues || []} />
+                )}
+
                 {/* Deployment Readiness (Security mode only) */}
-                {result.analysisMode === "security" && (
+                {isSecurityMode(result.analysisMode) && (
                   <div style={{
                     marginBottom:24,
                     padding:20,
@@ -1147,12 +988,12 @@ function App() {
                 </div>
 
                 {/* Failed rules / Security Issues */}
-                {((result.analysisMode === "security" && result.data.allIssues?.length > 0) ||
-                  (result.analysisMode !== "security" && result.data.flags?.length > 0)) && (
+                {((isSecurityMode(result.analysisMode) && result.data.allIssues?.length > 0) ||
+                  (!isSecurityMode(result.analysisMode) && result.data.flags?.length > 0)) && (
                   <div style={{ marginBottom:24 }}>
                     <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:16 }}>
                       <h3 style={{ fontSize:20, fontWeight:600, margin:0, color:"#ffffff" }}>
-                        {result.analysisMode === "security" ? "Security Issues" : "Issues Found"} ({result.analysisMode === "security" ? result.data.allIssues.length : result.data.flags.length})
+                        {isSecurityMode(result.analysisMode) ? "Security Issues" : "Issues Found"} ({isSecurityMode(result.analysisMode) ? result.data.allIssues.length : result.data.flags.length})
                       </h3>
                       <button
                         onClick={() => setBeginnerMode(!beginnerMode)}
@@ -1178,7 +1019,7 @@ function App() {
                         {beginnerMode ? "✓ " : ""}Beginner Mode
                       </button>
                     </div>
-                    {(result.analysisMode === "security"
+                    {(isSecurityMode(result.analysisMode)
                       ? [...result.data.allIssues]
                       : [...result.data.flags].sort((a, b) => calculateImpactScore(b) - calculateImpactScore(a))
                     ).map((flag, i) => {
@@ -1208,11 +1049,12 @@ function App() {
                               {flag.severity}
                             </div>
                           </div>
+                          <CweTag issue={flag} />
                           <p style={{ fontSize:14, lineHeight:1.6, color:"#d1d5db", margin:"0 0 12px 0" }}>
                             {flag.message}
                           </p>
                           {beginnerMode && (() => {
-                            const explanation = result.analysisMode === "security"
+                            const explanation = isSecurityMode(result.analysisMode)
                               ? getSecurityBeginnerExplanation(flag.id)
                               : getBeginnerExplanation(flag.id);
 
@@ -1269,7 +1111,7 @@ function App() {
                 )}
 
                 {/* Passed rules (Performance mode only) */}
-                {result.analysisMode !== "security" && result.data.passed?.length > 0 && (
+                {!isSecurityMode(result.analysisMode) && result.data.passed?.length > 0 && (
                   <div>
                     <h3 style={{ fontSize:20, fontWeight:600, marginBottom:16, color:"#ffffff" }}>
                       Passed ({result.data.passed.length})
@@ -1343,7 +1185,7 @@ function App() {
                   const uniqueIssues = aggregatedFlags.length;
 
                   // Calculate severity breakdown for security mode
-                  const severityBreakdown = result.analysisMode === "security" ? {
+                  const severityBreakdown = isSecurityMode(result.analysisMode) ? {
                     critical: aggregatedFlags.filter(f => f.severity === 'CRITICAL').length,
                     high: aggregatedFlags.filter(f => f.severity === 'HIGH').length,
                     medium: aggregatedFlags.filter(f => f.severity === 'MEDIUM').length,
@@ -1359,7 +1201,7 @@ function App() {
                         gap:16,
                         marginBottom:24
                       }}>
-                        {(result.analysisMode === "security" ? [
+                        {(isSecurityMode(result.analysisMode) ? [
                           { label: "Files Analyzed", value: aggregated.filesAnalyzed, color: "#6b7280" },
                           { label: "Critical Issues", value: severityBreakdown.critical, color: severityBreakdown.critical > 0 ? "#ef4444" : "#6b7280" },
                           { label: "High Issues", value: severityBreakdown.high, color: severityBreakdown.high > 0 ? "#f97316" : "#6b7280" },
@@ -1385,6 +1227,14 @@ function App() {
                           </div>
                         ))}
                       </div>
+
+                      {/* OWASP Top 10 checklist across the whole repo (OWASP mode only) */}
+                      {result.analysisMode === "owasp" && (
+                        <OwaspPanel
+                          title="OWASP Top 10 (2021) Check — whole repository"
+                          issues={result.data.results.flatMap(f => f.analysis?.allIssues || [])}
+                        />
+                      )}
 
                       {/* Export and Controls */}
                       <div style={{ display:"flex", justifyContent:"flex-end", gap:12, marginBottom:16 }}>
@@ -1468,11 +1318,12 @@ function App() {
                                     {flag.severity}
                                   </div>
                                 </div>
+                                <CweTag issue={flag} />
                                 <p style={{ fontSize:14, lineHeight:1.6, color:"#d1d5db", margin:"0 0 12px 0" }}>
                                   {flag.message}
                                 </p>
                                 {beginnerMode && (() => {
-                                  const explanation = result.analysisMode === "security"
+                                  const explanation = isSecurityMode(result.analysisMode)
                                     ? getSecurityBeginnerExplanation(flag.id)
                                     : getBeginnerExplanation(flag.id);
 
@@ -1585,7 +1436,7 @@ function App() {
                               </p>
                             ) : (
                               <div style={{ display:"flex", gap:16, fontSize:14 }}>
-                                {result.analysisMode === "security" ? (
+                                {isSecurityMode(result.analysisMode) ? (
                                   <>
                                     <span style={{ color: fileResult.analysis.stats.critical > 0 ? "#ef4444" : "#6b7280" }}>
                                       {fileResult.analysis.stats.critical} critical
@@ -1624,6 +1475,9 @@ function App() {
             )}
           </div>
         )}
+
+        {/* OWASP Benchmark accuracy card */}
+        <BenchmarkCard />
 
         {/* Footer */}
         <footer style={{ marginTop:64, paddingTop:24, borderTop:"1px solid rgba(255,255,255,0.1)", textAlign:"center" }}>
