@@ -526,10 +526,10 @@ function App() {
             fontSize:16,
             color:"#9ca3af",
             margin:0,
-            maxWidth:500,
+            maxWidth:620,
             lineHeight:1.75
           }}>
-            Detect algorithmic inefficiencies and AI-generated code issues — 100% client-side, zero data collection.
+            Ometa*N helps developers find slow algorithms and common security flaws before they ship, with clear explanations of what went wrong and how to fix it.
           </p>
         </header>
 
@@ -1512,7 +1512,7 @@ function App() {
         {/* Footer */}
         <footer style={{ marginTop:64, paddingTop:24, borderTop:"1px solid rgba(255,255,255,0.1)", textAlign:"center" }}>
           <p style={{ fontSize:13, color:"#6b7280", margin:0 }}>
-            100% client-side · No data collection · Open source
+            Created by Rishab Mohandoss & Amogh Karee
           </p>
         </footer>
       </div>
