@@ -154,3 +154,25 @@ describe('scan CLI', () => {
     expect(rule.properties.tags).toContain('external/cwe/cwe-89');
   });
 });
+
+describe('runBenchmarkSamples', () => {
+  test('scores every sample pair with the category CWE', async () => {
+    const { runBenchmarkSamples } = await import('../src/utils/owaspBenchmarkSamples.js');
+    const run = runBenchmarkSamples(runSecurityAnalysis, BENCHMARK_CATEGORIES);
+    expect(run.total).toBe(Object.keys(BENCHMARK_CATEGORIES).length);
+    for (const r of Object.values(run.results)) {
+      expect(typeof r.caught).toBe('boolean');
+      expect(typeof r.falseAlarm).toBe('boolean');
+    }
+    expect(run.score).toBeCloseTo(run.tpr - run.fpr);
+  });
+
+  test('a fake analyzer that flags everything scores 0 (TPR 100%, FPR 100%)', async () => {
+    const { runBenchmarkSamples } = await import('../src/utils/owaspBenchmarkSamples.js');
+    const all = Object.values(BENCHMARK_CATEGORIES).map(c => ({ cwe: c.cwe }));
+    const run = runBenchmarkSamples(() => ({ allIssues: all }), BENCHMARK_CATEGORIES);
+    expect(run.tpr).toBe(1);
+    expect(run.fpr).toBe(1);
+    expect(run.score).toBe(0);
+  });
+});

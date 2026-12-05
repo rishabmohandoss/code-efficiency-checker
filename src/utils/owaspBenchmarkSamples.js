@@ -186,6 +186,29 @@ response.getWriter().println("Item: 'userid' saved in session.");`,
   },
 };
 
+/**
+ * Run the security engine on every sample, scoring the same way as the
+ * official harness: a sample counts as "flagged" when any finding carries the
+ * category's CWE.
+ * @param {(code: string, language: string) => object} analyze - e.g. runSecurityAnalysis
+ * @param {Record<string, {cwe: number}>} categories - e.g. BENCHMARK_CATEGORIES
+ */
+export function runBenchmarkSamples(analyze, categories) {
+  const flagged = (code, cwe) => analyze(code, 'java').allIssues.some(i => i.cwe === cwe);
+  const results = {};
+  for (const [key, sample] of Object.entries(BENCHMARK_SAMPLES)) {
+    const cwe = categories[key]?.cwe;
+    results[key] = {
+      caught: flagged(sample.vulnerable, cwe),   // true positive
+      falseAlarm: flagged(sample.safe, cwe),     // false positive
+    };
+  }
+  const values = Object.values(results);
+  const tpr = values.filter(r => r.caught).length / values.length;
+  const fpr = values.filter(r => r.falseAlarm).length / values.length;
+  return { results, total: values.length, tpr, fpr, score: tpr - fpr };
+}
+
 /** category key → { vulnerable: javaSource, safe: javaSource } */
 export const BENCHMARK_SAMPLES = Object.fromEntries(
   Object.entries(SAMPLE_BODIES).map(([category, bodies], i) => {
